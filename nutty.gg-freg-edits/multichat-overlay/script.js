@@ -419,6 +419,17 @@ window.addEventListener('load', KickConnect);
 //////////////////////
 
 let tikfinityWebsocket = null;
+let tikfinityReconnectDelay = 1000;
+let tikfinityReconnectTimer = null;
+
+function TikfinityScheduleReconnect() {
+	if (tikfinityReconnectTimer) return;
+	tikfinityReconnectTimer = setTimeout(() => {
+		tikfinityReconnectTimer = null;
+		TikfinityConnect();
+	}, tikfinityReconnectDelay);
+	tikfinityReconnectDelay = Math.min(tikfinityReconnectDelay * 2, 15000);
+}
 
 function TikfinityConnect() {
 	if (!enableTikTokSupport)
@@ -429,19 +440,20 @@ function TikfinityConnect() {
 	tikfinityWebsocket = new WebSocket("ws://localhost:21213/");
 
 	tikfinityWebsocket.onopen = function () {
-		console.log(`TikFinity successfully connected...`)
+		console.log(`TikFinity successfully connected...`);
+		tikfinityReconnectDelay = 1000;
 	}
 
 	tikfinityWebsocket.onclose = function () {
-		console.error(`TikFinity disconnected...`)
+		console.warn(`TikFinity disconnected, retrying in ${tikfinityReconnectDelay / 1000}s...`);
 		tikfinityWebsocket = null;
-		setTimeout(TikfinityConnect, 1000); // Schedule a reconnect attempt
+		TikfinityScheduleReconnect();
 	}
 
 	tikfinityWebsocket.onerror = function () {
-		console.error(`TikFinity failed for some reason...`)
-		tikfinityWebsocket = null;
-		setTimeout(TikfinityConnect, 1000); // Schedule a reconnect attempt
+		if (tikfinityWebsocket) {
+			tikfinityWebsocket.close();
+		}
 	}
 
 	tikfinityWebsocket.onmessage = function (response) {
@@ -455,6 +467,10 @@ function TikfinityConnect() {
 		switch (event) {
 			case 'chat':
 				TikTokChat(data);
+				break;
+
+			case 'emote':
+				TikTokEmote(data);
 				break;
 
 			case 'like':
@@ -2747,7 +2763,8 @@ if (showUsername) {
 		}
 
 		// Not following badge
-		if (typeof data.isFollower !== "undefined" && !data.isFollower) {
+		const isNotFollower = (data.isFollower === false || data.followRole === 0 || data.followInfo?.followStatus === 0) && !data.isModerator;
+		if (isNotFollower) {
 			const notFollowerBadge = document.createElement("span");
 			notFollowerBadge.innerText = "☘️";  
 			notFollowerBadge.classList.add("emoji-badge");
@@ -2758,7 +2775,11 @@ if (showUsername) {
 	// Render avatars
 	if (showAvatar) {
 		const avatar = new Image();
-		avatar.src = data.profilePictureUrl;
+		avatar.src = data.profilePictureUrl || 'icons/platforms/tiktok.png';
+		avatar.onerror = function () {
+			this.onerror = null;
+			this.src = 'icons/platforms/tiktok.png';
+		};
 		avatar.classList.add("avatar");
 		avatarDiv.appendChild(avatar);
 	}
@@ -2784,6 +2805,94 @@ if (showUsername) {
 
 		YouTubeThumbnailPreview(videoData);
 	}
+}
+
+async function TikTokEmote(data) {
+	if (!showTikTokMessages)
+		return;
+
+	const emoteUrl = data.emoteImageUrl || data.emote?.image?.imageUrl;
+	if (!emoteUrl)
+		return;
+
+	if (data.uniqueId && ignoreUserList.includes(data.uniqueId.toLowerCase()))
+		return;
+
+	const template = document.getElementById('messageTemplate');
+	const instance = template.content.cloneNode(true);
+
+	const messageContainerDiv = instance.querySelector("#messageContainer");
+	const userInfoDiv = instance.querySelector("#userInfo");
+	const avatarDiv = instance.querySelector("#avatar");
+	const platformDiv = instance.querySelector("#platform");
+	const badgeListDiv = instance.querySelector("#badgeList");
+	const usernameDiv = instance.querySelector("#username");
+	const messageDiv = instance.querySelector("#message");
+
+	if (useChatBubbles) {
+		const opacity255 = Math.round(parseFloat(bubbleOpacity) * 255);
+		let hexOpacity = opacity255.toString(16).padStart(2, '0');
+		document.documentElement.style.setProperty('--bubble-color', `${bubbleColor}${hexOpacity}`);
+		messageContainerDiv.classList.add("bubble");
+	}
+
+	const twitchColors = [
+		"#D2691E", "#4682B4", "#6B8E23", "#C71585", "#9370DB",
+		"#DAA520", "#FF7F50", "#20B2AA", "#9ACD32", "#DB7093",
+		"#8d80daff", "#5F9EA0", "#CD853F", "#C71585", "#32CD32"
+	];
+
+	if (showUsername && data.nickname) {
+		usernameDiv.innerText = data.nickname;
+		const colorIndex = (data.nickname.charCodeAt(0) || 0) % twitchColors.length;
+		usernameDiv.style.color = twitchColors[colorIndex];
+	}
+
+	if (showPlatform) {
+		platformDiv.innerHTML = `<img src="icons/platforms/tiktok.png" class="platform"/>`;
+	}
+
+	if (showBadges) {
+		badgeListDiv.innerHTML = "";
+		if (data.isModerator) {
+			const modBadge = document.createElement("span");
+			modBadge.innerText = "⚔️";
+			modBadge.classList.add("emoji-badge");
+			badgeListDiv.appendChild(modBadge);
+		}
+		if (data.isSubscriber) {
+			const subscriberBanner = document.createElement("span");
+			subscriberBanner.classList.add("subscriber-banner");
+			subscriberBanner.innerText = "SUB";
+			badgeListDiv.appendChild(subscriberBanner);
+		}
+		if ((data.isFollower === false || data.followRole === 0 || data.followInfo?.followStatus === 0) && !data.isModerator) {
+			const notFollowerBadge = document.createElement("span");
+			notFollowerBadge.innerText = "☘️";
+			notFollowerBadge.classList.add("emoji-badge");
+			badgeListDiv.appendChild(notFollowerBadge);
+		}
+	}
+
+	if (showAvatar) {
+		const avatar = new Image();
+		avatar.src = data.profilePictureUrl || 'icons/platforms/tiktok.png';
+		avatar.onerror = function () {
+			this.onerror = null;
+			this.src = 'icons/platforms/tiktok.png';
+		};
+		avatar.classList.add("avatar");
+		avatarDiv.appendChild(avatar);
+	}
+
+	if (showMessage) {
+		const emoteImg = new Image();
+		emoteImg.src = emoteUrl;
+		emoteImg.classList.add("tiktok-emote");
+		messageDiv.appendChild(emoteImg);
+	}
+
+	AddMessageItem(instance, data.msgId || `tt-emote-${Date.now()}`, 'tiktok', data.userId);
 }
 
 
@@ -2893,19 +3002,37 @@ function TikTokGift(data) {
 	const instance = template.content.cloneNode(true);
 
 	// Get divs
+	const giftCardDiv = instance.querySelector('.tiktok-gift');
 	const avatarImg = instance.querySelector('.tiktok-gift-avatar');
 	const usernameSpan = instance.querySelector('#tiktok-gift-username');
 	const giftNameSpan = instance.querySelector('#tiktok-gift-name');
 	const stickerImg = instance.querySelector('.tiktok-gift-sticker');
 	const repeatCountDiv = instance.querySelector('#tiktok-gift-repeat-count');
-	const giftValueDiv = instance.querySelector('#tiktok-gift-value'); // <-- add this in your template
+	const giftValueDiv = instance.querySelector('#tiktok-gift-value');
+
+	// Tiered glow for larger gifts
+	if (totalDiamonds >= 500) {
+		giftCardDiv.classList.add('tiktok-gift-tier-big');
+	} else if (totalDiamonds >= 100) {
+		giftCardDiv.classList.add('tiktok-gift-tier-mid');
+	}
 
 	// Fill content
-	avatarImg.src = data.profilePictureUrl;				
-	usernameSpan.innerText = data.nickname;				
-	giftNameSpan.innerText = `${data.giftName} (${data.diamondCount}💵)`;				
-	stickerImg.src = data.giftPictureUrl;				
-	repeatCountDiv.innerText = `x${data.repeatCount}`;	
+	avatarImg.src = data.profilePictureUrl || 'icons/platforms/tiktok.png';
+	avatarImg.onerror = function () {
+		this.onerror = null;
+		this.src = 'icons/platforms/tiktok.png';
+	};
+	usernameSpan.innerText = data.nickname;
+	giftNameSpan.innerText = `${data.repeatCount}x ${data.giftName}`;
+	stickerImg.src = data.giftPictureUrl;
+	if (repeatCountDiv) {
+		repeatCountDiv.style.display = 'none';
+	}
+	if (giftValueDiv && totalDiamonds > 0) {
+		giftValueDiv.innerText = `🪙 ${totalDiamonds.toLocaleString()}`;
+		giftValueDiv.style.display = 'inline-block';
+	}
 	
 	AddMessageItem(instance, data.msgId, 'tiktok', data.userId);
 }
