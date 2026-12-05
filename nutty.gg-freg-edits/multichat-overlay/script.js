@@ -484,16 +484,64 @@ window.addEventListener('load', TikfinityConnect);
 // MULTICHAT OVERLAY //
 ///////////////////////
 
+function EscapeTwitchHTML(str) {
+	return String(str ?? '')
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
+}
+
+function ConstructTwitchMessageFromParts(parts) {
+	return parts.map(part => {
+		if (part.emoji)
+			return ` <img src="${EscapeTwitchHTML(part.image)}" alt="${EscapeTwitchHTML(part.text)}" title="${EscapeTwitchHTML(part.text)}" class="emote"> `;
+		if (!part.type || part.source == 'Twemoji')
+			return EscapeTwitchHTML(part.text);
+
+		switch (part.type) {
+			case "text":
+				return EscapeTwitchHTML(part.text);
+			case "cheer": {
+				let imageUrl = part.imageUrl;
+				if (!imageUrl) {
+					const tiers = [100000, 10000, 5000, 1000, 100, 10, 1];
+					const activeTier = tiers.find(tier => part.bits >= tier) || 1;
+					imageUrl = `https://d3aqoihi2n8ty8.cloudfront.net/actions/cheer/dark/animated/${activeTier}/4.gif`;
+				}
+				const emoteImg = `<img src="${EscapeTwitchHTML(imageUrl)}" alt="${EscapeTwitchHTML(part.text)}" title="${EscapeTwitchHTML(part.text)}" class="emote">`;
+				const bitLabel = `<span class="bits">${EscapeTwitchHTML(part.bits)}</span>`;
+				return emoteImg + bitLabel;
+			}
+			case "mention":
+				return EscapeTwitchHTML(part.text);
+			case "gif":
+				return `<b><i>${EscapeTwitchHTML(part.text)}</i></b>`;
+			default:
+				if (part.imageUrl)
+					return `<img src="${EscapeTwitchHTML(part.imageUrl)}" alt="${EscapeTwitchHTML(part.text)}" title="${EscapeTwitchHTML(part.text)}" class="emote">`;
+				return EscapeTwitchHTML(part.text);
+		}
+	}).join('');
+}
+
 async function TwitchChatMessage(data) {
 	if (!showTwitchMessages)
 		return;
 
+	const rawText = data.text ?? data.message?.message ?? '';
+	const userLogin = data.user?.login ?? data.message?.username ?? '';
+	const userDisplayName = data.user?.name ?? data.message?.displayName ?? userLogin;
+	const messageId = data.messageId ?? data.message?.msgId;
+	const userId = data.user?.id ?? '';
+
 	// Don't post messages starting with "!"
-	if (data.message.message.startsWith("!") && excludeCommands)
+	if (rawText.startsWith("!") && excludeCommands)
 		return;
 
 	// Don't post messages from users from the ignore list
-	if (ignoreUserList.includes(data.message.username.toLowerCase()))
+	if (ignoreUserList.includes(userLogin.toLowerCase()))
 		return;
 
 	// Get a reference to the template
@@ -531,7 +579,7 @@ async function TwitchChatMessage(data) {
 	}
 
 	// Set First Time Chatter
-	const firstMessage = data.message.firstMessage;
+	const firstMessage = data.meta?.firstMessage ?? data.message?.firstMessage ?? false;
 	if (firstMessage && showMessage) {
 		firstMessageDiv.style.display = 'block';
 		messageContainerDiv.classList.add("highlightMessage");
@@ -561,10 +609,11 @@ async function TwitchChatMessage(data) {
 	}
 
 	// Set Reply Message
-	const isReply = data.message.isReply;
-	if (isReply && showMessage) {
-		const replyUser = data.message.reply.userName;
-		const replyMsg = data.message.reply.msgBody;
+	const isReply = data.isReply ?? data.message?.isReply ?? false;
+	const replyData = data.reply ?? data.message?.reply;
+	if (isReply && replyData && showMessage) {
+		const replyUser = replyData.userName;
+		const replyMsg = replyData.msgBody;
 
 		replyDiv.style.display = 'block';
 		replyUserDiv.innerText = replyUser;
@@ -587,32 +636,38 @@ const usernameColors = [
 // Set the username info
 if (showUsername) {
     let displayText;
-    if (data.message.displayName.toLowerCase() === data.message.username.toLowerCase()) {
-        displayText = data.message.displayName;
+    if (userDisplayName.toLowerCase() === userLogin.toLowerCase()) {
+        displayText = userDisplayName;
     } else {
-        displayText = `${data.message.displayName} (${data.message.username})`;
+        displayText = `${userDisplayName} (${userLogin})`;
     }
 
     usernameDiv.innerText = displayText;
 
     // Pick a “fake-random” color based on the first character
-    const firstChar = data.message.displayName.charCodeAt(0); // get ASCII code
+    const firstChar = userDisplayName.charCodeAt(0) || 0; // get ASCII code
     const colorIndex = firstChar % usernameColors.length; // map to 0-14
     usernameDiv.style.color = usernameColors[colorIndex];
 }
 
 
 	// Set pronouns
-	const pronouns = await GetPronouns('twitch', data.message.username);
-	if (pronouns && showPronouns) {
-		pronounsDiv.classList.add("pronouns");
-		pronounsDiv.innerText = pronouns;
+	if (showPronouns) {
+		try {
+			const pronouns = await GetPronouns('twitch', userLogin);
+			if (pronouns) {
+				pronounsDiv.classList.add("pronouns");
+				pronounsDiv.innerText = pronouns;
+			}
+		} catch (e) {
+			console.warn('Failed to fetch Twitch pronouns:', e);
+		}
 	}
 
 	// Set the message data
-	let message = data.message.message;
-	const messageColor = data.message.color;
-	const role = data.message.role;
+	let message = rawText;
+	const messageColor = data.user?.color ?? data.message?.color ?? '';
+	const role = data.user?.role ?? data.message?.role ?? 0;
 
 	// Set furry mode
 	if (furryMode)
@@ -620,11 +675,15 @@ if (showUsername) {
 
 	// Set message text
 	if (showMessage) {
-		messageDiv.innerText = message;
+		if (Array.isArray(data.parts) && data.parts.length > 0 && !furryMode) {
+			messageDiv.innerHTML = ConstructTwitchMessageFromParts(data.parts);
+		} else {
+			messageDiv.innerText = message;
+		}
 	}
 
 	// Set the "action" color
-	if (data.message.isMe)
+	if (data.meta?.isMe ?? data.message?.isMe)
 		messageDiv.style.color = messageColor;
 
 	// Remove the line break
@@ -641,49 +700,52 @@ if (showUsername) {
 	}
 
 	// Render badges
+	const badges = data.user?.badges ?? data.message?.badges ?? [];
 	if (showBadges) {
 		badgeListDiv.innerHTML = "";
-		for (i in data.message.badges) {
+		for (i in badges) {
 			const badge = new Image();
-			badge.src = data.message.badges[i].imageUrl;
+			badge.src = badges[i].imageUrl;
 			badge.classList.add("badge");
 			badgeListDiv.appendChild(badge);
 		}
 	}
 
-	// Render emotes
-	for (i in data.emotes) {
-		const emoteElement = `<img src="${data.emotes[i].imageUrl}" class="emote"/>`;
-		const emoteName = EscapeRegExp(data.emotes[i].name);
+	// Render emotes (legacy 0.2.x fallback when data.parts isn't used)
+	if (!Array.isArray(data.parts) || data.parts.length === 0) {
+		for (i in data.emotes) {
+			const emoteElement = `<img src="${data.emotes[i].imageUrl}" class="emote"/>`;
+			const emoteName = EscapeRegExp(data.emotes[i].name);
 
-		let regexPattern = emoteName;
+			let regexPattern = emoteName;
 
-		// Check if the emote name consists only of word characters (alphanumeric and underscore)
-		if (/^\w+$/.test(emoteName)) {
-			regexPattern = `\\b${emoteName}\\b`;
+			// Check if the emote name consists only of word characters (alphanumeric and underscore)
+			if (/^\w+$/.test(emoteName)) {
+				regexPattern = `\\b${emoteName}\\b`;
+			}
+			else {
+				// For non-word emotes, ensure they are surrounded by non-word characters or boundaries
+				regexPattern = `(?<=^|[^\\w])${emoteName}(?=$|[^\\w])`;
+			}
+
+			const regex = new RegExp(regexPattern, 'g');
+			messageDiv.innerHTML = messageDiv.innerHTML.replace(regex, emoteElement);
 		}
-		else {
-			// For non-word emotes, ensure they are surrounded by non-word characters or boundaries
-			regexPattern = `(?<=^|[^\\w])${emoteName}(?=$|[^\\w])`;
+
+		// Render cheermotes
+		for (i in data.cheerEmotes) {
+			const bits = data.cheerEmotes[i].bits;
+			const imageUrl = data.cheerEmotes[i].imageUrl;
+			const name = data.cheerEmotes[i].name;
+			const cheerEmoteElement = `<img src="${imageUrl}" class="emote"/>`;
+			const bitsElements = `<span class="bits">${bits}</span>`
+			messageDiv.innerHTML = messageDiv.innerHTML.replace(new RegExp(`\\b${name}${bits}\\b`, 'i'), cheerEmoteElement + bitsElements);
 		}
-
-		const regex = new RegExp(regexPattern, 'g');
-		messageDiv.innerHTML = messageDiv.innerHTML.replace(regex, emoteElement);
-	}
-
-	// Render cheermotes
-	for (i in data.cheerEmotes) {
-		const bits = data.cheerEmotes[i].bits;
-		const imageUrl = data.cheerEmotes[i].imageUrl;
-		const name = data.cheerEmotes[i].name;
-		const cheerEmoteElement = `<img src="${imageUrl}" class="emote"/>`;
-		const bitsElements = `<span class="bits">${bits}</span>`
-		messageDiv.innerHTML = messageDiv.innerHTML.replace(new RegExp(`\\b${name}${bits}\\b`, 'i'), cheerEmoteElement + bitsElements);
 	}
 
 	// Render avatars
 	if (showAvatar) {
-		const username = data.message.username;
+		const username = userLogin;
 		const avatarURL = await GetAvatar(username, 'twitch');
 		const avatar = new Image();
 		avatar.src = avatarURL;
@@ -697,7 +759,7 @@ if (showUsername) {
 	if (groupConsecutiveMessages && messageList.children.length > 0 && scrollDirection != 2) {
 		const lastPlatform = messageList.lastChild.dataset.platform;
 		const lastUserId = messageList.lastChild.dataset.userId;
-		if (lastPlatform == "twitch" && lastUserId == data.user.id) {
+		if (lastPlatform == "twitch" && lastUserId == userId) {
 			userInfoDiv.style.display = "none";
 			avatarDiv.innerHTML = '';
 		}
@@ -713,7 +775,7 @@ if (showUsername) {
 			messageDiv.innerHTML = '';
 			messageDiv.appendChild(image);
 
-			AddMessageItem(instance, data.message.msgId, 'twitch', data.user.id);
+			AddMessageItem(instance, messageId, 'twitch', userId);
 		};
 
 		const urlObj = new URL(message);
@@ -723,7 +785,7 @@ if (showUsername) {
 		image.src = "https://external-content.duckduckgo.com/iu/?u=" + urlObj.toString();
 	}
 	else {
-		AddMessageItem(instance, data.message.msgId, 'twitch', data.user.id);
+		AddMessageItem(instance, messageId, 'twitch', userId);
 	}
 
 	// Render YouTube links
@@ -3143,17 +3205,20 @@ function IsThisUserAllowedToPostImagesOrNotReturnTrueIfTheyCanReturnFalseIfTheyC
 
 function GetPermissionLevel(data, platform) {
 	switch (platform) {
-		case 'twitch':
-			if (data.message.role >= 4)
+		case 'twitch': {
+			const twitchRole = data.user?.role ?? data.message?.role ?? 0;
+			const twitchSub = data.user?.subscribed ?? data.message?.subscriber ?? false;
+			if (twitchRole >= 4)
 				return 40;
-			else if (data.message.role >= 3)
+			else if (twitchRole >= 3)
 				return 30;
-			else if (data.message.role >= 2)
+			else if (twitchRole >= 2)
 				return 20;
-			else if (data.message.role >= 2 || data.message.subscriber)
+			else if (twitchRole >= 2 || twitchSub)
 				return 15;
 			else
 				return 10;
+		}
 		case 'kick':
 			if (data.sender.identity.badges.some(item => item.type === 'broadcaster'))
 				return 40;
